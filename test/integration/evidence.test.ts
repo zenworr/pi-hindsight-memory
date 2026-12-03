@@ -7,6 +7,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { execFileSync } from "node:child_process";
 import { defaultConfig } from "../../src/common/config.js";
 import { StateDatabase } from "../../src/importer/state-db.js";
 import { scan } from "../../src/importer/scanner.js";
@@ -117,6 +118,42 @@ test("excluded evidence is removed once without repeated index writes", async ()
     assert.equal(result.errors, 0);
     assert.equal(result.queued, 0);
   } finally { index?.close(); await f.close(); }
+});
+
+test("a local index lock does not stop the caller from releasing it", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  await scan(f.config, f.state, { source: "pi", force: true, indexOnly: true });
+  const db = new DatabaseSync(f.config.evidenceDatabase);
+  t.after(() => { db.close(); });
+  db.exec("PRAGMA journal_mode=DELETE");
+  const client = { recall: async () => {
+    db.exec("BEGIN EXCLUSIVE");
+    setTimeout(() => { db.exec("COMMIT"); }, 50);
+    return { results: [] };
+  } } as unknown as HindsightClient;
+  const result = await retrieveMemory(f.config, client, "Hindsight rollback");
+  assert.ok(result.details.sourceEvidenceCount! > 0);
+});
+
+test("cleanup during local reads withholds all three sources", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  await scan(f.config, f.state, { source: "pi", force: true, indexOnly: true });
+  await fs.mkdir(path.dirname(f.config.reviewedFactsFile), { recursive: true });
+  execFileSync("mkfifo", [f.config.reviewedFactsFile]);
+  const client = await fakeRecall(t, f.config, (_request, response) => response.end(mixedObservation()));
+  const search = retrieveMemory(f.config, client, "Hindsight rollback");
+  // The writer opens only after the worker reaches the reviewed facts read.
+  const writer = await fs.open(f.config.reviewedFactsFile, "w");
+  try {
+    markCleanupPending(f);
+    await writer.writeFile(JSON.stringify([{ key: "rollback", text: "Hindsight rollback canary", source: "review", verifiedAt: "2026-01-01" }]));
+  } finally { await writer.close(); }
+  const result = await search;
+  assert.equal(result.details.resultCount, 0);
+  assert.match(result.text, /cleanup changed during the local search/);
+  assert.doesNotMatch(result.text, /source-session|rollback canary|Mixed Hindsight observation/);
 });
 
 test("six parallel searches use a read-only mirror and a fake server with two recall slots", async (t) => {
