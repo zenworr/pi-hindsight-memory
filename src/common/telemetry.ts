@@ -13,6 +13,7 @@ import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-proto";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-proto";
 import { MS_PER_SECOND } from "./limits.js";
+import { packageRoot } from "./package-root.js";
 
 const SCOPE = "pi-hindsight-memory";
 const EXPORT_TIMEOUT_MS = 3_000;
@@ -71,7 +72,7 @@ function endpoint(environment: Record<string, string | undefined>, signal: "trac
 
 function createRuntime(service: string, exporters: Exporters, environment: Record<string, string | undefined>) {
   // Keep providers and context private: Pi can host other instrumented extensions.
-  const manifest = JSON.parse(fs.readFileSync(new URL("../../../package.json", import.meta.url), "utf8")) as { version: string };
+  const manifest = JSON.parse(fs.readFileSync(path.join(packageRoot(), "package.json"), "utf8")) as { version: string };
   const deployment = environment.OTEL_DEPLOYMENT_ENVIRONMENT ?? "production";
   if (!["production", "development", "test"].includes(deployment)) throw new Error("Invalid telemetry environment");
   const resource = resourceFromAttributes({ "service.name": environment.OTEL_SERVICE_NAME ?? service, "service.version": manifest.version, "deployment.environment.name": deployment, "service.instance.id": `${os.hostname()}:${process.pid}`, "host.name": os.hostname(), "process.runtime.name": "nodejs", "process.runtime.version": process.version });

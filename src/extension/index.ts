@@ -12,6 +12,10 @@ import { registerHindsightStatusProvider } from "./status.js";
 import type { AppConfig } from "../common/types.js";
 import { retrieveMemory } from "./retrieve.js";
 
+// Counts fresh evaluations of this module; the Pi runtime test uses it to prove /reload loads new code.
+const counter = globalThis as { __piHindsightEvaluations?: number };
+counter.__piHindsightEvaluations = (counter.__piHindsightEvaluations ?? 0) + 1;
+
 const memorySearchParameters = Type.Object({
   query: Type.String({ description: "A concise natural-language query about prior work, preferences, decisions, corrections, failures, or session evidence." }),
 });

@@ -1,6 +1,6 @@
 {
   "name": "pi-hindsight-memory",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Global, provenance-preserving memory for Pi backed by Hindsight.",
   "type": "module",
   "engines": {
@@ -11,7 +11,7 @@
   },
   "pi": {
     "extensions": [
-      "./dist/src/extension/index.js"
+      "./src/extension/index.ts"
     ]
   },
   "scripts": {
@@ -74,6 +74,7 @@
   "license": "MIT",
   "files": [
     "dist/src",
+    "src",
     "deploy/compose/bank-config.json",
     "deploy/compose/bank-config.no-llm.json",
     "README.md",

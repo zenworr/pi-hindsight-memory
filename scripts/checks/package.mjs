@@ -22,6 +22,6 @@ for (const name of ["@earendil-works/pi-agent-core", "@earendil-works/pi-ai", pi
 assert.equal(manifest.devDependencies.typebox, lock.packages[`node_modules/${piSdk}`].dependencies.typebox, "development TypeBox must match the Pi SDK");
 const [pack] = JSON.parse(execFileSync("npm", ["pack", "--dry-run", "--ignore-scripts", "--json"], { encoding: "utf8" }));
 const files = new Set(pack.files.map(file => file.path));
-for (const file of ["dist/src/importer/cli.js", "dist/src/extension/index.js", "dist/src/extension/status.js", "deploy/compose/bank-config.json", "deploy/compose/bank-config.no-llm.json", "README.md", "LICENSE", "package.json"]) assert.ok(files.has(file), `package is missing ${file}`);
-for (const file of files) assert.match(file, /^(?:dist\/src\/.+\.(?:js|js\.map|d\.ts)|deploy\/compose\/bank-config(?:\.no-llm)?\.json|README\.md|LICENSE|package\.json)$/, `unexpected package file: ${file}`);
+for (const file of ["dist/src/importer/cli.js", "dist/src/extension/index.js", "src/extension/index.ts", "src/common/package-root.ts", "dist/src/extension/status.js", "deploy/compose/bank-config.json", "deploy/compose/bank-config.no-llm.json", "README.md", "LICENSE", "package.json"]) assert.ok(files.has(file), `package is missing ${file}`);
+for (const file of files) assert.match(file, /^(?:dist\/src\/.+\.(?:js|js\.map|d\.ts)|src\/.+\.ts|deploy\/compose\/bank-config(?:\.no-llm)?\.json|README\.md|LICENSE|package\.json)$/, `unexpected package file: ${file}`);
 process.stdout.write(`Package ${manifest.version}: ${files.size} allowed files; metadata and dependency pins match.\n`);

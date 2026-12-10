@@ -11,6 +11,11 @@ import { StateDatabase } from "../../src/importer/state-db.js";
 import { HINDSIGHT_STATUS_REQUEST_EVENT, type HindsightStatusSnapshotV1 } from "../../src/extension/status.js";
 
 test("Pi loads the package without warnings and restores one memory_search tool and clean status across reloads", async (t) => {
+  // Pi keeps compiled ESM cached for the life of the process, so /reload only picks up new code when the
+  // extension entry is TypeScript. Count module evaluations to prove each reload runs fresh code.
+  const evaluations = () => (globalThis as { __piHindsightEvaluations?: number }).__piHindsightEvaluations ?? 0;
+  const manifest = JSON.parse(await fs.readFile("package.json", "utf8")) as { pi: { extensions: string[] } };
+  assert.deepEqual(manifest.pi.extensions, ["./src/extension/index.ts"], "Pi must load the TypeScript entry so /reload is fresh");
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "pi-hm-sdk-"));
   let recalls = 0;
   const server = http.createServer((request, response) => {
@@ -56,8 +61,11 @@ test("Pi loads the package without warnings and restores one memory_search tool 
   try {
     await session.bindExtensions({ mode: "print", onError: (error) => errors.push(error) });
     for (let round = 0; round < 4; round += 1) {
+      const before = evaluations();
       if (round > 0) await session.reload();
+      if (round > 0) assert.equal(evaluations(), before + 1, "reload must evaluate fresh extension code");
       const loaded = loader.getExtensions();
+      assert.match(loaded.extensions[0]?.path ?? "", /src\/extension\/index\.ts$/);
       assert.deepEqual(loaded.errors, []);
       assert.deepEqual(loaded.warnings, []);
       assert.equal(loaded.extensions[0]?.sourceInfo.origin, "package");

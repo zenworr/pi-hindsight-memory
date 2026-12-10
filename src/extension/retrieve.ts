@@ -5,6 +5,7 @@ import type { LocalEvidence } from "./retrieval-worker.js";
 import type { AppConfig } from "../common/types.js";
 import { HindsightHttpError, HindsightTimeoutError, type HindsightClient } from "../hindsight/client.js";
 import { boundOutput, formatRecallResponse, type MemorySearchDetails } from "../hindsight/response-format.js";
+import { compiledWorkerUrl } from "../common/package-root.js";
 
 const MAX_QUERY_CHARS = 2_000;
 const MAX_REVIEWED_TEXT_CHARS = 1_600;
@@ -32,7 +33,7 @@ async function retrieve(config: AppConfig, client: HindsightClient, query: strin
   signal?.throwIfAborted();
   if (!query.trim()) throw new Error("memory_search query must not be empty");
   if ([...query].length > MAX_QUERY_CHARS) throw new Error("memory_search query is longer than Hindsight's 500-token limit");
-  const worker = new Worker(new URL("./retrieval-worker.js", import.meta.url), { workerData: { config, query }, execArgv: [] });
+  const worker = new Worker(compiledWorkerUrl("retrieval-worker.js"), { workerData: { config, query }, execArgv: [] });
   const stopped = new AbortController();
   const active = signal ? AbortSignal.any([signal, stopped.signal]) : stopped.signal;
   worker.once("error", (error) => { stopped.abort(error); });

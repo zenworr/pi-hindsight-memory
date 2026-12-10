@@ -6,6 +6,7 @@ import { HOUR_MS, MS_PER_SECOND } from "../common/limits.js";
 import { HindsightClient, hindsightHealthFlags } from "../hindsight/client.js";
 import type { ImporterHealth } from "../importer/health.js";
 import { redactText } from "../canonical/redact.js";
+import { compiledWorkerUrl } from "../common/package-root.js";
 
 export const HINDSIGHT_STATUS_REQUEST_EVENT = "pi-hindsight-memory:status:request:v1";
 
@@ -87,7 +88,7 @@ export function waitForStatusWorker(worker: Worker, timeoutMs: number): Promise<
 }
 
 async function importerStatus(config: AppConfig): Promise<ImporterStatus> {
-  const worker = new Worker(new URL("./status-worker.js", import.meta.url), { workerData: config });
+  const worker = new Worker(compiledWorkerUrl("status-worker.js"), { workerData: config });
   return waitForStatusWorker(worker, config.hindsight.statusTimeoutMs);
 }
 
