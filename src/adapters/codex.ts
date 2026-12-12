@@ -117,6 +117,10 @@ export class CodexAdapter implements SessionAdapter {
     return (meta.threadId && labels.get(meta.threadId)) ?? (meta.id && labels.get(meta.id));
   }
 
+  async readNativeId(reference: SessionReference): Promise<string | undefined> {
+    return getMeta(reference.locator, await firstJsonLine(reference.locator)).id;
+  }
+
   async classify(reference: SessionReference): Promise<SessionClassification> {
     const first = await firstJsonLine(reference.locator);
     const meta = getMeta(reference.locator, first);

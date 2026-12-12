@@ -17,6 +17,7 @@ import type { GenerationRecord, ImportBlock, SessionStateRecord, StateDatabase }
 import { canPollOperation, TERMINAL_OPERATION_FAILURES, UNRESOLVED_SUBMISSION } from "./state-db.js";
 import { configuredExclusion } from "./exclusions.js";
 import { nextOperationId } from "./queue.js";
+import { isFallbackId, sourceMatches } from "./scanner.js";
 import { removeEvidence } from "./evidence.js";
 import { loadPendingPayload, PendingPayloadIntegrityError, removePendingPayload, savePendingPayload, StaleRedactionPayloadError } from "./pending-payload.js";
 
@@ -224,7 +225,20 @@ export class ImportWorker {
       session ??= await inSpan("hindsight.source.normalize", { source: generation.source }, () => adapter.load(reference, { spoolDirectory: this.config.spoolDirectory, maxCanonicalBytes: this.config.maxCanonicalBytes, signal: operationSignal }));
       operationSignal.throwIfAborted();
       let structuralClassification;
-      try { structuralClassification = await adapter.classify(reference); }
+      try {
+        structuralClassification = await adapter.classify(reference);
+        const expectedId = isFallbackId(generation.nativeSessionId) ? this.state.boundNativeId(generation.source, generation.nativeSessionId) : generation.nativeSessionId;
+        if (!await sourceMatches(adapter, reference, expectedId)) {
+          // Treat an unrelated file like a missing source. Only an immutable
+          // pending payload can still prove what was queued for this document.
+          if (immutable?.kind === "primary") structuralClassification = immutable;
+          else {
+            if (persisted) throw new PendingPayloadIntegrityError("Pending payload is unavailable and the source identity changed");
+            this.state.setGenerationState(generation.source, generation.nativeSessionId, generation.canonicalHash, "superseded", { error: "Source identity changed before submission" });
+            return "deferred";
+          }
+        }
+      }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT" || immutable?.kind !== "primary") throw error;
         structuralClassification = immutable;

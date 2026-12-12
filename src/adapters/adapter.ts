@@ -24,6 +24,8 @@ export interface SessionAdapter {
   readonly locatorRoot?: string;
   discover(options?: DiscoveryOptions): AsyncIterable<SessionReference>;
   fingerprint(reference: SessionReference): Promise<SourceFingerprint>;
+  /** Native identity prior to any provisional document-ID override. */
+  readNativeId(reference: SessionReference): Promise<string | undefined>;
   classify(reference: SessionReference): Promise<SessionClassification>;
   load(reference: SessionReference, options: AdapterLoadOptions): Promise<CanonicalSession>;
 }

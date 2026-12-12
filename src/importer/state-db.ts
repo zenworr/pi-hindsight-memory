@@ -202,6 +202,7 @@ export class StateDatabase {
         PRIMARY KEY (source, alias),
         FOREIGN KEY (source, native_session_id) REFERENCES sessions(source, native_session_id) ON DELETE CASCADE
       );
+      CREATE UNIQUE INDEX IF NOT EXISTS session_bound_native_idx ON session_aliases(source, native_session_id) WHERE alias GLOB 'native:*';
       CREATE TABLE IF NOT EXISTS generations (
         source TEXT NOT NULL,
         native_session_id TEXT NOT NULL,
@@ -471,6 +472,17 @@ export class StateDatabase {
   findSessionByAlias(source: Source, alias: string): string | undefined {
     const row = this.db.prepare("SELECT native_session_id FROM session_aliases WHERE source=? AND alias=?").get(source, alias) as Record<string, unknown> | undefined;
     return nullableString(row?.native_session_id);
+  }
+
+  // Locator aliases are absolute paths and may be reused. Native bindings are
+  // one-to-one and immutable, including when a bound session moves elsewhere.
+  boundNativeId(source: Source, fallback: string): string | undefined {
+    const row = this.db.prepare("SELECT alias FROM session_aliases WHERE source=? AND native_session_id=? AND alias GLOB 'native:*'").get(source, fallback);
+    return nullableString(row?.alias)?.slice("native:".length);
+  }
+
+  bindNativeId(source: Source, fallback: string, nativeId: string): void {
+    this.db.prepare("INSERT INTO session_aliases(source, alias, native_session_id, created_at) VALUES (?, ?, ?, ?)").run(source, `native:${nativeId}`, fallback, new Date().toISOString());
   }
 
   addAlias(source: Source, alias: string, nativeSessionId: string): void {

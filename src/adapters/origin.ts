@@ -41,6 +41,10 @@ export class OriginAdapter implements SessionAdapter {
     return this.adapter.fingerprint(this.physical(reference)).then((fingerprint) => ({ ...fingerprint, stableLocator: this.logical(fingerprint.stableLocator) }));
   }
 
+  readNativeId(reference: SessionReference): Promise<string | undefined> {
+    return this.adapter.readNativeId(this.physical(reference));
+  }
+
   classify(reference: SessionReference): Promise<SessionClassification> {
     return this.adapter.classify(this.physical(reference));
   }

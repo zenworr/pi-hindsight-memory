@@ -109,6 +109,12 @@ export class OpenCodeAdapter implements SessionAdapter {
     if (reference.locator !== this.databasePath && reference.locator !== `${this.databasePath}#${reference.nativeSessionId}`) throw new Error("OpenCode session locator does not match the configured database and session");
   }
 
+  async readNativeId(reference: SessionReference): Promise<string> {
+    // The database row is addressed by ID, not by the file path alone.
+    this.assertLocator(reference);
+    return reference.nativeSessionId;
+  }
+
   async classify(reference: SessionReference): Promise<SessionClassification> {
     this.assertLocator(reference);
     const db = openReadOnly(this.databasePath);

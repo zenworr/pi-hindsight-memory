@@ -77,10 +77,26 @@ function artifactErrorStatus(message: string): InventorySessionResult["status"] 
 function withProcessingSignature(fingerprint: SourceFingerprint, signature: string): SourceFingerprint { return { ...fingerprint, processing_signature: signature }; }
 function timestampOf(reference: SessionReference): number { const value = reference.sessionStartedAt ? Date.parse(reference.sessionStartedAt) : Number.NaN; return Number.isNaN(value) ? Number.POSITIVE_INFINITY : value; }
 
+export function isFallbackId(id: string): boolean { return /^fallback-[a-f0-9]{32}$/.test(id); }
+
 export function effectiveReference(state: StateDatabase, reference: SessionReference): SessionReference {
-  const alias = state.findSessionByAlias(reference.source, reference.locator);
-  if (!alias || alias === reference.nativeSessionId) return reference;
+  const { source, nativeSessionId, locator } = reference;
+  if (reference.identityIsFallback || source === "opencode") return reference;
+  let alias = state.findSessionByAlias(source, `native:${nativeSessionId}`);
+  if (!alias) {
+    // A reused path alone is never authority to rename a native session.
+    alias = state.findSessionByAlias(source, locator);
+    if (!alias || !isFallbackId(alias) || alias === nativeSessionId || state.boundNativeId(source, alias) || state.getSession(source, nativeSessionId)) return reference;
+    const prior = state.getSession(source, alias);
+    if (!prior || prior.sourceLocator !== locator || prior.sessionStartedAt !== reference.sessionStartedAt && prior.status !== "empty_after_normalization") return reference;
+  }
   return { ...reference, nativeSessionId: alias, metadata: { ...reference.metadata, native_session_id: alias }, identityIsFallback: false };
+}
+
+// File adapters honor the caller's document identity, including a provisional
+// fallback. Verify the physical header independently of that override.
+export async function sourceMatches(adapter: SessionAdapter, reference: SessionReference, expectedId: string | undefined): Promise<boolean> {
+  return await adapter.readNativeId(reference) === expectedId;
 }
 
 export function selectSourceOwners(config: AppConfig, discovered: Discovered[], onlySource?: Source): Discovered[] {
@@ -206,15 +222,28 @@ async function scanSources(config: AppConfig, state: StateDatabase, options: Sca
     const frozen = state.getSession(adapter.source, effective.nativeSessionId);
     if (desktopUnavailable && frozen?.sourceOrigin === "desktop" && !config.promotedSessions[adapter.source].includes(discoveredReference.nativeSessionId)) continue;
     const observed = seen.get(adapter) ?? new Set<string>();
+    if (discoveredReference.identityIsFallback && state.boundNativeId(adapter.source, effective.nativeSessionId)) {
+      reportArtifactError(adapter, effective.locator, effective.nativeSessionId, new Error("Previously identified session has no native header; existing evidence was retained"));
+      continue;
+    }
+    if (!options.inventoryOnly && effective !== discoveredReference && !state.boundNativeId(adapter.source, effective.nativeSessionId)) {
+      state.bindNativeId(adapter.source, effective.nativeSessionId, discoveredReference.nativeSessionId);
+    }
     observed.add(effective.nativeSessionId);
     seen.set(adapter, observed);
     let structuralClassification;
     try { structuralClassification = discoveredReference.classification ?? await adapter.classify(discoveredReference); }
     catch (error) { reportArtifactError(adapter, discoveredReference.locator, discoveredReference.nativeSessionId, error); continue; }
     const label = discoveredReference.sessionLabel ?? discoveredReference.metadata.title ?? structuralClassification.label;
-    const documentId = documentIdFor(adapter.source, discoveredReference.nativeSessionId);
+    const documentId = documentIdFor(adapter.source, effective.nativeSessionId);
     const configured = configuredExclusion(label, config.sessionExclusions);
-    const tombstone = state.getExclusionTombstone(adapter.source, discoveredReference.nativeSessionId, documentId);
+    let tombstone = state.getExclusionTombstone(adapter.source, effective.nativeSessionId, documentId);
+    if (!tombstone && effective !== discoveredReference) {
+      // Older transitions recorded the fallback ID alongside the native document ID.
+      const originalDocument = documentIdFor(adapter.source, discoveredReference.nativeSessionId);
+      tombstone = state.getExclusionTombstone(adapter.source, effective.nativeSessionId, originalDocument)
+        ?? state.getExclusionTombstone(adapter.source, discoveredReference.nativeSessionId, originalDocument);
+    }
     const classification = configured ?? (tombstone ? { kind: "configured-exclusion" as const, reason: `persisted-configured-exclusion:${tombstone.label}`, policyVersion: structuralClassification.policyVersion } : structuralClassification);
     const reference = { ...effective, classification, ...(label ? { sessionLabel: label } : {}) };
     if (review && (classification.kind !== "primary" || frozen?.status === "ambiguous_preserved")) throw new Error(review.error);
@@ -315,6 +344,7 @@ async function scanSources(config: AppConfig, state: StateDatabase, options: Sca
           fingerprint = after;
           continue;
         }
+        if (!await sourceMatches(adapter, reference, discoveredReference.identityIsFallback ? undefined : discoveredReference.nativeSessionId)) throw new Error("Source identity changed during normalization; retry on the next scan");
         fingerprint = after;
         loaded = true;
       }

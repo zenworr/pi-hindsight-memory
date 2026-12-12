@@ -7,6 +7,7 @@ import { READ_BUFFER_BYTES } from "../common/limits.js";
 import { CLASSIFICATION_POLICY_VERSION } from "../common/types.js";
 import { actionText } from "../canonical/actions.js";
 import { isMemorySearchToolName } from "../canonical/injected-memory.js";
+import { piUserText } from "./pi-user-text.js";
 import {
   addTextTurn,
   completeSession,
@@ -37,8 +38,12 @@ interface PiEntry {
   id?: string;
   parentId?: string | null;
   timestamp?: string | number;
-  message?: { role?: string; content?: unknown };
+  message?: { role?: string; content?: unknown; toolName?: unknown; nestedCalls?: { calls?: unknown } };
   [key: string]: unknown;
+}
+
+function isMemoryCall(call: unknown): boolean {
+  return typeof call === "object" && call !== null && "name" in call && isMemorySearchToolName(call.name);
 }
 
 function filenameTimestamp(filePath: string): string {
@@ -140,6 +145,10 @@ export class PiAdapter implements SessionAdapter {
   readonly source = "pi" as const;
   constructor(private readonly root: string) {}
 
+  async readNativeId(reference: SessionReference): Promise<string | undefined> {
+    return headerInfo(reference.locator, await firstJsonLine(reference.locator)).id;
+  }
+
   async classify(reference: SessionReference): Promise<SessionClassification> {
     const header = headerInfo(reference.locator, await firstJsonLine(reference.locator));
     return classifyPi(this.root, reference.locator, await sessionInfoName(reference.locator), header.parentSessionId);
@@ -196,8 +205,8 @@ export class PiAdapter implements SessionAdapter {
         const entry = raw && typeof raw === "object" ? raw as PiEntry : {};
         const entryId = stringOrUndefined(entry.id) ?? `line:${lineNumber}`;
         const parentId = stringOrUndefined(entry.parentId ?? undefined);
-        const inheritedPending = parentId ? branchPending.get(parentId) ?? false : sequentialPending;
-        let pending = inheritedPending;
+        // Only pre-tree sessions omit parentId. An explicit null starts a new root.
+        let pending = entry.parentId === undefined ? sequentialPending : parentId ? branchPending.get(parentId) ?? false : false;
         const timestamp = isoFromMilliseconds(entry.timestamp, header.startedAt);
         updatedAt = maxIso(updatedAt, timestamp);
         const type = stringOrUndefined(entry.type)?.toLowerCase() ?? "";
@@ -215,7 +224,7 @@ export class PiAdapter implements SessionAdapter {
         const content = entry.message.content;
         if (role === "user") {
           for (const text of textParts(content)) {
-            if (await addTextTurn(spool, "user", text, timestamp, entryId, parentId)) pending = false;
+            if (await addTextTurn(spool, "user", piUserText(text), timestamp, entryId, parentId)) pending = false;
           }
         } else if (role === "assistant") {
           const blocks = toolBlocks(content);
@@ -229,7 +238,10 @@ export class PiAdapter implements SessionAdapter {
           }
           if (hasMemoryCall || blocks.some((block) => isMemorySearchToolName(block.name))) pending = true;
         } else if (role === "tool" || role === "toolresult" || role === "tool_result") {
-          // Tool results are deliberately excluded, but branch state still passes through them.
+          // Pi records calls via ctx.executeTool (including Code Mode) here,
+          // not on the assistant message. Never retain their arguments or results.
+          const nested = entry.message.nestedCalls?.calls;
+          if (isMemorySearchToolName(entry.message.toolName) || (Array.isArray(nested) && nested.some(isMemoryCall))) pending = true;
         }
         branchPending.set(entryId, pending);
         sequentialPending = pending;

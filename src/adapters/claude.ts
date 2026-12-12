@@ -79,6 +79,10 @@ export class ClaudeAdapter implements SessionAdapter {
   readonly source = "claude" as const;
   constructor(private readonly root: string) {}
 
+  async readNativeId(reference: SessionReference): Promise<string | undefined> {
+    return metaFor(reference.locator, await firstJsonLine(reference.locator)).id;
+  }
+
   async classify(reference: SessionReference): Promise<SessionClassification> {
     const first = await firstJsonLine(reference.locator);
     return metaClassification(reference.locator, metaFor(reference.locator, first));
