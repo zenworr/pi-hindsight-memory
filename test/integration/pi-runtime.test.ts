@@ -18,8 +18,19 @@ test("Pi loads the package without warnings and restores one memory_search tool 
   assert.deepEqual(manifest.pi.extensions, ["./src/extension/index.ts"], "Pi must load the TypeScript entry so /reload is fresh");
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "pi-hm-sdk-"));
   let recalls = 0;
+  const exported = new Set<string>();
+  const traceHeaders: (string | undefined)[] = [];
   const server = http.createServer((request, response) => {
+    const signal = /^\/v1\/(traces|metrics|logs)$/.exec(request.url ?? "")?.[1];
+    if (signal) {
+      assert.equal(request.method, "POST");
+      assert.equal(request.headers["content-type"], "application/x-protobuf");
+      request.resume();
+      request.once("end", () => { exported.add(signal); response.end(); });
+      return;
+    }
     assert.equal(request.headers.authorization, "Bearer test-only-token");
+    traceHeaders.push(request.headers.traceparent as string | undefined);
     response.setHeader("Content-Type", "application/json");
     if (request.url === "/health") response.end(JSON.stringify({ status: "healthy", database: "connected" }));
     else if (request.url?.endsWith("/stats")) response.end(JSON.stringify({ total_documents: 1 }));
@@ -45,6 +56,9 @@ test("Pi loads the package without warnings and restores one memory_search tool 
     PI_HINDSIGHT_API_URL: config.hindsight.apiUrl,
     PI_HINDSIGHT_API_TOKEN_FILE: config.hindsight.apiTokenFile,
     PI_OFFLINE: "1",
+    OTEL_SDK_DISABLED: "true",
+    OTEL_EXPORTER_OTLP_ENDPOINT: config.hindsight.apiUrl,
+    OTEL_DEPLOYMENT_ENVIRONMENT: "test",
   };
   for (const [key, value] of Object.entries(environment)) {
     const previous = process.env[key];
@@ -62,7 +76,10 @@ test("Pi loads the package without warnings and restores one memory_search tool 
     await session.bindExtensions({ mode: "print", onError: (error) => errors.push(error) });
     for (let round = 0; round < 4; round += 1) {
       const before = evaluations();
-      if (round > 0) await session.reload();
+      if (round > 0) {
+        process.env.OTEL_SDK_DISABLED = "false";
+        await session.reload();
+      }
       if (round > 0) assert.equal(evaluations(), before + 1, "reload must evaluate fresh extension code");
       const loaded = loader.getExtensions();
       assert.match(loaded.extensions[0]?.path ?? "", /src\/extension\/index\.ts$/);
@@ -76,15 +93,22 @@ test("Pi loads the package without warnings and restores one memory_search tool 
       const status = await result;
       assert.equal(status.service.documents, 1);
       assert.deepEqual(status.issues, []);
+      assert.equal(traceHeaders.length, 3 * (round + 1));
+      for (const header of traceHeaders.slice(-3)) {
+        if (round === 0) assert.equal(header, undefined, "telemetry was disabled");
+        else assert.match(header ?? "", /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/, "the first status poll after reload is traced");
+      }
     }
     assert.equal(recalls, 0, "startup and reload never recall memory automatically");
     const tool = session.agent.state.tools.find((tool) => tool.name === "memory_search")!;
     const result = await tool.execute("explicit", { query: "Synthetic memory" });
     assert.match(String((result.content[0] as { text: string }).text), /Synthetic memory result/);
     assert.equal(recalls, 1);
+    assert.match(traceHeaders.at(-1) ?? "", /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
     assert.deepEqual(errors, []);
   } finally {
     await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
     session.dispose();
   }
+  assert.deepEqual([...exported].sort(), ["logs", "metrics", "traces"]);
 });

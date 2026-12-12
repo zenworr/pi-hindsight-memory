@@ -1,17 +1,18 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createRequire } from "node:module";
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 import { defaultRuntimePaths } from "./paths.js";
 import { performance } from "node:perf_hooks";
 import { ROOT_CONTEXT, SpanKind, SpanStatusCode, trace, type Attributes, type Span } from "@opentelemetry/api";
-import { resourceFromAttributes } from "@opentelemetry/resources";
-import { BasicTracerProvider, BatchSpanProcessor, type SpanExporter } from "@opentelemetry/sdk-trace-base";
-import { MeterProvider, PeriodicExportingMetricReader, type PushMetricExporter } from "@opentelemetry/sdk-metrics";
-import { LoggerProvider, BatchLogRecordProcessor, type LogRecordExporter } from "@opentelemetry/sdk-logs";
-import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
-import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-proto";
-import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-proto";
+import type * as Resources from "@opentelemetry/resources";
+import type * as TraceSdk from "@opentelemetry/sdk-trace-base";
+import type * as MetricSdk from "@opentelemetry/sdk-metrics";
+import type * as LogSdk from "@opentelemetry/sdk-logs";
+import type * as TraceOtlp from "@opentelemetry/exporter-trace-otlp-proto";
+import type * as MetricOtlp from "@opentelemetry/exporter-metrics-otlp-proto";
+import type * as LogOtlp from "@opentelemetry/exporter-logs-otlp-proto";
 import { MS_PER_SECOND } from "./limits.js";
 import { packageRoot } from "./package-root.js";
 
@@ -28,8 +29,12 @@ const SAFE_LOG_MESSAGES = new Set([
 ]);
 const SAFE_LOG_NUMBERS = new Set(["discovered", "queued", "unchanged", "active", "completed", "failed", "deferred", "scanErrors", "selected", "cohort", "imported", "remaining"]);
 const active = new AsyncLocalStorage<Span>();
+// Use Node's module cache for these CommonJS dependencies, not Pi's reloadable TypeScript loader.
+// Each fresh extension runtime still owns its providers; disabled telemetry and read-only workers
+// that never start telemetry don't load the SDK or the OTLP exporters at all.
+const requireSdk = createRequire(import.meta.url);
 
-interface Exporters { traceExporter: SpanExporter; metricExporter: PushMetricExporter; logExporter: LogRecordExporter; }
+interface Exporters { traceExporter: TraceSdk.SpanExporter; metricExporter: MetricSdk.PushMetricExporter; logExporter: LogSdk.LogRecordExporter; }
 type Outcome = "ok" | "error" | "cancelled" | "incomplete";
 
 function watchExport<T, R extends { code: number }>(signal: string, send: (batch: T, done: (result: R) => void) => void, health: Map<string, { failures: number; successAt?: number }>) {
@@ -75,6 +80,10 @@ function createRuntime(service: string, exporters: Exporters, environment: Recor
   const manifest = JSON.parse(fs.readFileSync(path.join(packageRoot(), "package.json"), "utf8")) as { version: string };
   const deployment = environment.OTEL_DEPLOYMENT_ENVIRONMENT ?? "production";
   if (!["production", "development", "test"].includes(deployment)) throw new Error("Invalid telemetry environment");
+  const { resourceFromAttributes } = requireSdk("@opentelemetry/resources") as typeof Resources;
+  const { BasicTracerProvider, BatchSpanProcessor } = requireSdk("@opentelemetry/sdk-trace-base") as typeof TraceSdk;
+  const { MeterProvider, PeriodicExportingMetricReader } = requireSdk("@opentelemetry/sdk-metrics") as typeof MetricSdk;
+  const { LoggerProvider, BatchLogRecordProcessor } = requireSdk("@opentelemetry/sdk-logs") as typeof LogSdk;
   const resource = resourceFromAttributes({ "service.name": environment.OTEL_SERVICE_NAME ?? service, "service.version": manifest.version, "deployment.environment.name": deployment, "service.instance.id": `${os.hostname()}:${process.pid}`, "host.name": os.hostname(), "process.runtime.name": "nodejs", "process.runtime.version": process.version });
   const health = new Map<string, { failures: number; successAt?: number }>();
   exporters.traceExporter.export = watchExport("traces", exporters.traceExporter.export.bind(exporters.traceExporter), health);
@@ -108,6 +117,17 @@ function createRuntime(service: string, exporters: Exporters, environment: Recor
   return { traces, meterProvider, logs, tracer, meter, duration, operations, queueWait, gauges, counters, logger: logs.getLogger(SCOPE) };
 }
 
+function createOtlpExporters(traces: string, metrics: string, logs: string): Exporters {
+  const { OTLPTraceExporter } = requireSdk("@opentelemetry/exporter-trace-otlp-proto") as typeof TraceOtlp;
+  const { OTLPMetricExporter } = requireSdk("@opentelemetry/exporter-metrics-otlp-proto") as typeof MetricOtlp;
+  const { OTLPLogExporter } = requireSdk("@opentelemetry/exporter-logs-otlp-proto") as typeof LogOtlp;
+  return {
+    traceExporter: new OTLPTraceExporter({ url: traces, timeoutMillis: EXPORT_TIMEOUT_MS }),
+    metricExporter: new OTLPMetricExporter({ url: metrics, timeoutMillis: EXPORT_TIMEOUT_MS }),
+    logExporter: new OTLPLogExporter({ url: logs, timeoutMillis: EXPORT_TIMEOUT_MS }),
+  };
+}
+
 export function startTelemetry(service: string, exporters?: Exporters): () => Promise<void> {
   try {
     const environment = telemetryEnvironment();
@@ -116,11 +136,7 @@ export function startTelemetry(service: string, exporters?: Exporters): () => Pr
     if (!runtime) {
       const traces = endpoint(environment, "traces"); const metrics = endpoint(environment, "metrics"); const logs = endpoint(environment, "logs");
       if (!traces || !metrics || !logs) throw new Error("Configure an OTLP base endpoint or all three signal endpoints");
-      runtime = createRuntime(service, exporters ?? {
-        traceExporter: new OTLPTraceExporter({ url: traces, timeoutMillis: EXPORT_TIMEOUT_MS }),
-        metricExporter: new OTLPMetricExporter({ url: metrics, timeoutMillis: EXPORT_TIMEOUT_MS }),
-        logExporter: new OTLPLogExporter({ url: logs, timeoutMillis: EXPORT_TIMEOUT_MS }),
-      }, environment);
+      runtime = createRuntime(service, exporters ?? createOtlpExporters(traces, metrics, logs), environment);
       telemetryLog("info", "telemetry", "Telemetry started");
     }
     users += 1;
